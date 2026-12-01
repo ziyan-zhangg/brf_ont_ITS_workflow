@@ -40,8 +40,9 @@ skips exactly one step: pre skips step 4, post skips step 1.
     Step 7 - Logs:     move all *.log/*.txt logs to run_log_<date>/
 
 Minibar flags are identical in both modes: python3 minibar.py -e E -E P
--l 200 -M 2 -F. -e/-E come from --barcode-mismatch/--primer-mismatch (set
-in the qsub wrapper); -l/-M/-F are fixed here. Minibar reads the *_minibar
+-l 200 -M M -F. -e/-E/-M come from --barcode-mismatch/--primer-mismatch/
+--minibar-method (set in the qsub wrapper; -M defaults to 2); -l/-F are
+fixed here. Minibar reads the *_minibar
 primer setup file (tail+index only), not the cutadapt one.
 
 Demux QC runs in both modes but means different things: in post mode it
@@ -401,12 +402,14 @@ def _minibar_one(
     minibar_log_dir: Path,
     barcode_mismatch: int = 1,
     primer_mismatch: int = 5,
+    search_method: int = 2,
+    trim: bool = False,
 ) -> tuple[Path, Path, int]:
     """
     Demultiplex one chunk in its own subdirectory of work_dir.
 
     Equivalent to:
-        cd WORKDIR/<base> && python3 minibar.py -e E -E P -l 200 -M 2 -F PRIMER IN
+        cd WORKDIR/<base> && python3 minibar.py -e E -E P -l 200 -M M -F PRIMER IN
 
     See run_minibar() for why -e/-E/-M/-l are set the way they are.
 
@@ -426,8 +429,9 @@ def _minibar_one(
         "-e", str(barcode_mismatch),
         "-E", str(primer_mismatch),
         "-l", "200",
-        "-M", "2",
+        "-M", str(search_method),
         "-F",
+        *(["-T"] if trim else []),
         str(primer_file),
         str(input_file),
     ]
@@ -437,6 +441,17 @@ def _minibar_one(
     with chunk_log.open("wb") as logfh:
         rc = subprocess.call(cmd, cwd=outd,
                              stdout=logfh, stderr=subprocess.STDOUT)
+    # minibar catches its own SystemExit (main wrapper), so a refused barcode
+    # file -- e.g. "Not valid for Method 2: Using same index in forward and
+    # reverse lists" -- still exits 0 and writes no sample files. Treat that
+    # message as a failure so the run stops instead of reporting 0 reads.
+    if rc == 0:
+        try:
+            refused = b"Not valid for Method" in chunk_log.read_bytes()
+        except OSError:
+            refused = False
+        if refused:
+            rc = 3
     log(f"  DONE   {base}  ({datetime.now():%H:%M:%S})  exit {rc}")
 
     # Copied now, not at step 7: a non-zero rc aborts the run before
@@ -458,6 +473,8 @@ def run_minibar(
     max_workers: int | None = None,
     barcode_mismatch: int = 1,
     primer_mismatch: int = 5,
+    search_method: int = 2,
+    trim: bool = False,
 ) -> list[Path]:
     """
     Run minibar on every input file, several chunks at a time.
@@ -499,6 +516,17 @@ def run_minibar(
     match assign a read to any one of 8-12 candidates, silently cross-assigning
     reads between samples rather than binning them as unknown.
 
+    search_method sets minibar's -M. The default 2 is the ITS setting above.
+    LongPlex same-end runs (make_longplex_samepair_inputs.py) put each well's
+    i5 and i7 index in both the forward and reverse lists so i5/i5 and i7/i7
+    reads can be assigned; minibar refuses that file under -M 2 ("Not valid for
+    Method 2: Using same index in forward and reverse lists"), so those runs
+    pass 1. That is safe only for unique-dual sets such as LongPlex.
+
+    trim adds minibar -T: trim index + primer from both ends of each assigned
+    read. Used with --trim-mode minibar (LongPlex WGS), where step 5 cutadapt
+    is skipped; orientation is left as sequenced.
+
     -l 200 is the window searched at each read end. It must stay comfortably
     above the length of what minibar is asked to match — ~32 bp in the *_minibar
     reference (22 bp Illumina tail + 10 bp index), ~52 bp if the full construct
@@ -520,7 +548,8 @@ def run_minibar(
 
     log(f" Work dir: {work_dir}")
     log(f" Log dir:  {minibar_log_dir}")
-    log(f" Flags:    -e {barcode_mismatch} -E {primer_mismatch} -l 200 -M 2 -F")
+    log(f" Flags:    -e {barcode_mismatch} -E {primer_mismatch} -l 200 "
+        f"-M {search_method} -F{' -T' if trim else ''}")
     log(f" Workers:  {workers} (PBS_NCPUS={os.environ.get('PBS_NCPUS', 'unset')}, "
         f"{len(filtered_files)} chunk(s))")
     log(f" Files found:")
@@ -536,7 +565,7 @@ def run_minibar(
         results = list(ex.map(
             lambda f: _minibar_one(f, work_dir, primer_file, minibar_prog,
                                    minibar_log_dir, barcode_mismatch,
-                                   primer_mismatch),
+                                   primer_mismatch, search_method, trim),
             filtered_files,
         ))
 
@@ -653,6 +682,48 @@ def load_client_map(samplesheet: Path) -> list[ClientSample]:
                 comment=comment,
             ))
     return out
+
+
+def compress_trimmed_samples(integrated_dir: Path) -> None:
+    """
+    Step 5 for --trim-mode minibar: reads were already trimmed by minibar -T,
+    so cutadapt is skipped. Gzip each sample_<id>.fastq to <id>.fastq.gz, the
+    name the cutadapt step would have produced, so step 6 and the summary see
+    the same layout. Catch-all bins (unk, Multiple_Matches) are left as they
+    are, as the cutadapt step does.
+    """
+    log("")
+    banner("STEP 5: cutadapt SKIPPED (--trim-mode minibar); gzip only")
+    log(" Adapters were trimmed by minibar -T at demux; orientation is as sequenced.")
+    jobs = []
+    for fq in sorted(integrated_dir.glob("sample_*.fastq")):
+        sid = fq.stem[len("sample_"):]
+        if sid in ("unk", "Multiple_Matches"):
+            log(f"  Skipped (catch-all): {fq.name}")
+            continue
+        jobs.append((fq, integrated_dir / f"{sid}.fastq.gz"))
+
+    def _gz(pair: tuple[Path, Path]) -> tuple[Path, int]:
+        src, dst = pair
+        tmp = dst.with_name(dst.name + ".part")
+        with tmp.open("wb") as out:
+            rc = subprocess.call(["gzip", "-c", str(src)], stdout=out)
+        if rc == 0:
+            tmp.replace(dst)
+            src.unlink()
+        return src, rc
+
+    workers = max(1, int(os.environ.get("PBS_NCPUS", "1") or "1"))
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        for src, rc in ex.map(_gz, jobs):
+            if rc != 0:
+                failed.append(src.name)
+            else:
+                log(f"  Compressed: {src.name} -> {src.stem[len('sample_'):]}.fastq.gz")
+    if failed:
+        sys.exit(f"ERROR: gzip failed for: {', '.join(failed)}")
+    log("========================================")
 
 
 def organise_by_client(
@@ -1015,6 +1086,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--primer-mismatch", type=int, default=5,
                    help="minibar -E primer edit distance (default: 5; wrapper passes 9).")
 
+    # minibar -M: 2 is required by the combinatorial ITS set (see run_minibar()).
+    # LongPlex same-end runs pass 1; minibar rejects their file under -M 2.
+    p.add_argument("--minibar-method", type=int, choices=(1, 2, 3), default=2,
+                   help="minibar -M search method (default: 2, required for the "
+                        "combinatorial ITS set; LongPlex same-end runs use 1).")
+
+    # Trimming: cutadapt (ITS default) = two-pass cutadapt at step 5, which also
+    # normalises orientation and drops reads without the forward primer.
+    # minibar = minibar -T trims index + primer at demux; step 5 only gzips and
+    # renames. For LongPlex / WGS, where orientation means nothing.
+    p.add_argument("--trim-mode", choices=("cutadapt", "minibar"), default="cutadapt",
+                   help="cutadapt (default, ITS): two-pass cutadapt at step 5. "
+                        "minibar: trim with minibar -T, skip cutadapt (LongPlex/WGS).")
+
     p.add_argument("--cutadapt", type=Path, default=DEFAULT_CUTADAPT,
                    help=f"Path to cutadapt binary (default: {DEFAULT_CUTADAPT}).")
     p.add_argument("--cutadapt-threads", type=int, default=4,
@@ -1122,7 +1207,7 @@ def main() -> None:
         sys.exit(f"ERROR: chopper not found: {args.chopper}")
     if not args.minibar.is_file():
         sys.exit(f"ERROR: minibar.py not found: {args.minibar}")
-    if not args.cutadapt.is_file():
+    if args.trim_mode == "cutadapt" and not args.cutadapt.is_file():
         sys.exit(f"ERROR: cutadapt not found: {args.cutadapt}")
 
     output_dir = args.output_dir
@@ -1197,6 +1282,8 @@ def main() -> None:
         minibar_log_dir,
         barcode_mismatch=args.barcode_mismatch,
         primer_mismatch=args.primer_mismatch,
+        search_method=args.minibar_method,
+        trim=(args.trim_mode == "minibar"),
     )
     merge_per_file_outputs(per_file_dirs, integrated_dir)
     cleanup(per_file_dirs, filtered_dir)
@@ -1234,16 +1321,20 @@ def main() -> None:
         log(" Chopper already ran at step 1, before demultiplexing.")
         log("========================================")
 
-    # ---- Step 5: two-pass cutadapt ----
-    _, cutadapt_stats = run_cutadapt_step(
-        integrated_dir=integrated_dir,
-        primer_file=args.primer_file,
-        output_dir=output_dir,
-        cutadapt=args.cutadapt,
-        threads=args.cutadapt_threads,
-        error_rate=args.cutadapt_error_rate,
-    )
-    cutadapt_by_sid = {s.sample_id: s for s in cutadapt_stats}
+    # ---- Step 5: two-pass cutadapt (or gzip only, --trim-mode minibar) ----
+    if args.trim_mode == "cutadapt":
+        _, cutadapt_stats = run_cutadapt_step(
+            integrated_dir=integrated_dir,
+            primer_file=args.primer_file,
+            output_dir=output_dir,
+            cutadapt=args.cutadapt,
+            threads=args.cutadapt_threads,
+            error_rate=args.cutadapt_error_rate,
+        )
+        cutadapt_by_sid = {s.sample_id: s for s in cutadapt_stats}
+    else:
+        compress_trimmed_samples(integrated_dir)
+        cutadapt_by_sid = {}
 
     # ---- Step 6 ----
     samples = load_client_map(args.samplesheet)

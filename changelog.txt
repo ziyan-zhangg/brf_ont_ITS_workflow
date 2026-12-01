@@ -1,3 +1,13 @@
+Unreleased
+Date: 2026-11-30
+* Add: --minibar-method {1,2,3} to filter_chopper_demux_minibar.py, default 2
+  (ITS behaviour unchanged). Used by LongPlex runs; see longplex/changelog_longplex.txt.
+* Fix: a barcode file refused by minibar ("Not valid for Method ...") now stops
+  the run. Minibar exits 0 after refusing, so such runs used to finish with
+  every sample empty.
+* Add: --trim-mode {cutadapt,minibar}, default cutadapt (ITS unchanged). minibar
+  trims with minibar -T and skips cutadapt; used by LongPlex runs.
+
 v1.02
 Date: 2026-10-15
 * Change: filter_stage default is now post (demultiplex raw fastq_pass first, then
