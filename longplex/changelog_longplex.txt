@@ -5,6 +5,20 @@ records how seqWell LongPlex libraries (ONT, LSK114 ligation after LongPlex
 tagmentation + PCR) are demultiplexed with the ITS scripts, what was found,
 and what changed. Pool: ONT_DNA18_1211_YX, PBM68829, 7 samples, set 1.
 
+lp-0.5
+Date: 2026-12-02
+* Change: Chopper and cutadapt are off by default for LongPlex
+  (run_longplex_samepair.qsub: run_chopper=0, run_cutadapt=0, passed to the
+  core script as --no-chopper / --no-cutadapt). Reads are delivered as
+  demultiplexed, trimmed by minibar -T, with no length/Q filter;
+  min_length/max_length only set the demux QC window unless run_chopper=1.
+  read_counts_summary.txt: post_chopper/pct_retained blank, delivered =
+  raw_demuxed.
+* Add: the qsub refuses run_cutadapt=1 with trim_mode=minibar (cutadapt would
+  never run), checks 0/1 switches and trim_mode, and stops early if the core
+  script lacks --no-chopper. preflight_longplex_samepair.sh reads and checks
+  run_chopper / run_cutadapt / trim_mode too.
+
 lp-0.4
 Date: 2026-12-01
 * Change: LongPlex runs trim with minibar -T and skip cutadapt

@@ -18,7 +18,7 @@ The workflow runs in a single PBS job (`run_script.qsub`) that calls a pre-step 
 | Step 5 | -> **Cutadapt** (two-pass, `cutadapt_2pass.py`) | Normalises read orientation and trims 5'/3' constructs |
 | Step 6 | -> organise + summarise | Groups reads by client, writes per-client and run-level read-count summaries |
 | Step 7 | -> log collection | Moves all `*.log` / `*.txt` files, `cutadapt_logs/` and `minibar_logs/` into `run_log_<date>/` |
-| Post-step | `qc_report.py` | Per-sample PASS / CHECK / FAIL report into `qc_report/` (see [Per-sample QC report](#per-sample-qc-report)) |
+| Post-step | `qc_report/qc_report.py` | Per-sample PASS / CHECK / FAIL report into `qc_report/` (see [Per-sample QC report](#per-sample-qc-report)) |
 
 After running the pipeline on the control sample and confirming that demultiplexing counts and per-sample yields match expectations, the same `run_script.qsub` can be submitted unchanged for production samples.
 
@@ -60,11 +60,12 @@ generate_primer_setup.py         # Pre-step: sample sheet + barcode ref -> prime
 filter_chopper_demux_minibar.py  # Core pipeline: Steps 1-7
 demux_qc.py                      # Step 3: per-sample demux QC (imported by core script)
 cutadapt_2pass.py                # Step 5: two-pass cutadapt (imported by core script)
-qc_report.py                     # Post-step: per-sample QC report (reads demux_qc/ + counts)
-qc_report_template.html          # Page template for qc_report.html (must sit beside qc_report.py)
-qc_config.yaml                   # QC report thresholds for ITS, versioned
-run_qc_report.qsub               # PBS wrapper to re-run qc_report.py on a finished run
-tests/test_qc_report.py          # Fixture test for qc_report.py / demux_qc.py
+qc_report/                       # Post-step: per-sample QC report
+  qc_report.py                   #   QC report script (reads demux_qc/ + counts)
+  qc_report_template.html        #   Page template for qc_report.html (must sit beside qc_report.py)
+  qc_config.yaml                 #   QC report thresholds for ITS, versioned
+  run_qc_report.qsub             #   PBS wrapper to re-run qc_report.py on a finished run
+  tests/test_qc_report.py        #   Fixture test for qc_report.py / demux_qc.py
 Primer/                          # Barcode references + helpers (git-ignored, see below)
   IDT_ITS_96_barcode.txt         #   full construct -> cutadapt primer setup
   IDT_ITS_96_barcode_minibar.txt #   tail+index only -> Minibar primer setup
@@ -72,7 +73,7 @@ Primer/                          # Barcode references + helpers (git-ignored, se
   barcode_distance_qc.py         #   pairwise Hamming distance check on the index sets
 ```
 
-`demux_qc.py` and `cutadapt_2pass.py` are imported as siblings of the core script, and `qc_report.py` imports the core script, so all five `.py` files plus `qc_report_template.html` and `qc_config.yaml` must sit in the same directory on Gadi.
+`demux_qc.py` and `cutadapt_2pass.py` are imported as siblings of the core script, so the four top-level `.py` files must sit in the same directory on Gadi. `qc_report/qc_report.py` imports the core script and `demux_qc.py` from the directory above it, so keep the `qc_report/` folder (with `qc_report_template.html` and `qc_config.yaml` inside) directly under that directory.
 
 `qc_report.py`, `qc_report_template.html` and `demux_qc.py` are shared with the 16S workflow. Everything assay-specific lives in `qc_config.yaml`, so the 16S repo can take the same `qc_report.py` / template unchanged.
 
@@ -164,6 +165,8 @@ barcode_file_cutadapt=/g/data/vz35/ONT_ITS_workflow/tools/IDT_ITS_96_barcode.txt
 
 output_dir=/g/data/vz35/ONT_ITS_workflow/minibar_output/ONT_ITS_TBC_${date_stamp}
 filter_stage=post                  # post | pre -- see "Filter stage" above
+run_chopper=1                      # 0 = skip Chopper (steps 1 and 4) -- see "Turning Chopper / Cutadapt off"
+run_cutadapt=1                     # 0 = skip Cutadapt (step 5); reads delivered untrimmed
 run_qc_report=1                    # 1 = write qc_report/ at the end of the job
 
 # --- Variables index, change as needed ---
@@ -178,6 +181,17 @@ barcode_mismatch=1                 # Minibar -e
 **Both** barcode references are set explicitly and passed to `generate_primer_setup.py` with `-b`, so nothing depends on the generator's built-in default. Both files must cover every barcode ID used in the sample sheet's `Barcode` column.
 
 If you swap in a different barcode set, also re-check `min_length` / `max_length` and `primer_mismatch` -- both are tuned for the IDT ITS construct. `qc_config.yaml` mirrors `min_length` / `max_length` (`filter.minknow_min_len` / `filter.chopper_max_len`); change both together, or the QC report warns that the windows differ.
+
+### Turning Chopper / Cutadapt off
+
+`run_chopper` and `run_cutadapt` (default `1`) switch the two read-altering steps off; the wrapper passes them to the core script as `--no-chopper` / `--no-cutadapt`. Minibar has no switch: demultiplexing is what the pipeline is for.
+
+| Switch | Skips | Delivered reads | Run summary / QC report |
+|--------|-------|-----------------|-------------------------|
+| `run_chopper=0` | Steps 1 and 4 (Chopper in either mode) | Every demultiplexed read, no length/Q filter beyond MinKNOW's | `post_chopper` / `pct_retained` blank; `long_frac` is `NA (no Chopper)` |
+| `run_cutadapt=0` | Step 5 (two-pass Cutadapt) | Untrimmed (barcodes and primers left on), orientation as sequenced, gzipped as `<SampleID>.fastq.gz` | `post_cutadapt_pass1` / `pct_pass1_kept` blank; `primer_found` is `NA (no cutadapt)` |
+
+With `run_chopper=0`, `filter_stage` is ignored: there is no filter to place before or after demux, so the run uses the `post` layout (raw reads into Minibar) and the log says so. `min_length` / `max_length` still set the demux QC length window. Each skip is announced in the job log, and `read_counts_summary.txt` records both states in its header (`Chopper:` / `Cutadapt:` on or off). The Chopper and Cutadapt binaries are only required when their step runs.
 
 Everything in the `DONT-CHANGE` section below resolves automatically from the variables above: `raw_input_dir` is found from `run_name`, and the two generated primer setup files are derived from `primer_output_dir` + `date_stamp`.
 
@@ -475,9 +489,9 @@ The main output is **`qc_report/qc_report.html`**: a single self-contained page 
 It is a pure reader of `demux_qc/` and `read_counts_summary.txt`: no FASTQ access, no Minibar, no Chopper. It takes seconds and runs automatically at the end of `run_script.qsub` (`run_qc_report=1`). A QC failure there is reported but does not fail the job. To re-run it -- after changing thresholds, on a past run, or if the in-job report failed:
 
 ```bash
-qsub -v output_dir=<run output dir>,samplesheet=<sheet.csv> run_qc_report.qsub
+qsub -v output_dir=<run output dir>,samplesheet=<sheet.csv> qc_report/run_qc_report.qsub
 # or by hand
-python3 qc_report.py --output-dir <run output dir> --samplesheet <sheet.csv>
+python3 qc_report/qc_report.py --output-dir <run output dir> --samplesheet <sheet.csv>
 ```
 
 Pass `output_dir` explicitly: `run_script.qsub` stamps it with the date its job *starts*, which is not necessarily the day you submit.
@@ -551,7 +565,7 @@ Everything assay-specific lives here, so the same `qc_report.py` serves 16S and 
 
 ### Requirements and tests
 
-Needs PyYAML, and matplotlib for the static PNGs (the tables and `qc_report.html` are written without it). Both come from the shared venv `/g/data/vz35/ONT_16s_workflow/tools/qc_env`; `run_script.qsub` and `run_qc_report.qsub` call its python directly (`qc_python=.../qc_env/bin/python3`) after `module load python3/3.12.1`, so the core pipeline's environment is untouched. The wrapper checks for both packages before starting. To (re)create the venv:
+Needs PyYAML, and matplotlib for the static PNGs (the tables and `qc_report.html` are written without it). Both come from the shared venv `/g/data/vz35/ONT_16s_workflow/tools/qc_env`; `run_script.qsub` and `qc_report/run_qc_report.qsub` call its python directly (`qc_python=.../qc_env/bin/python3`) after `module load python3/3.12.1`, so the core pipeline's environment is untouched. The wrapper checks for both packages before starting. To (re)create the venv:
 
 ```bash
 module load python3/3.12.1
@@ -559,9 +573,9 @@ python3 -m venv /g/data/vz35/ONT_16s_workflow/tools/qc_env
 /g/data/vz35/ONT_16s_workflow/tools/qc_env/bin/pip install pyyaml matplotlib
 ```
 
-`tools_dir` (and `qc_python`, `qc_config`, `samplesheet`) can be overridden with `qsub -v`, so a dev copy can be tested without editing the scripts: `qsub -v output_dir=<run>,samplesheet=<sheet.csv>,tools_dir=<dev checkout> run_qc_report.qsub`.
+`tools_dir` (and `qc_python`, `qc_config`, `samplesheet`) can be overridden with `qsub -v`, so a dev copy can be tested without editing the scripts: `qsub -v output_dir=<run>,samplesheet=<sheet.csv>,tools_dir=<dev checkout> qc_report/run_qc_report.qsub`.
 
-`python tests/test_qc_report.py` builds fake ITS runs in post and pre mode (real `demux_qc` + production `read_counts_summary.txt` writer) and checks: the ITS config loads; a core window below 1 kb is accepted and windows outside the delivered range are rejected; a legacy 16S config still loads with 16S defaults; the Q bins and `median_q` against a direct calculation; every metric and flag (Q and `modal_dev_bp` never flagged, even with a wildly spread modal length); the counts parser incl. pre-mode NA handling; relative mode; controls; old-config warnings; that the HTML title, long-read label and length axis come from the config (no `16S` left, and a config with a different `chopper_max_len` leaves no `2 kb` behind); that the HTML table has no Reasons column while reasons stay in the drill-down data and the TSV; that `qc_report.html` parses, contains every sample, has no `http://` / `https://` references and is still written without matplotlib; and that no HTML report — internal or per-client — contains `/g/data`, `/scratch`, `/home` or `vz35`.
+`python qc_report/tests/test_qc_report.py` builds fake ITS runs in post and pre mode (real `demux_qc` + production `read_counts_summary.txt` writer) and checks: the ITS config loads; a core window below 1 kb is accepted and windows outside the delivered range are rejected; a legacy 16S config still loads with 16S defaults; the Q bins and `median_q` against a direct calculation; every metric and flag (Q and `modal_dev_bp` never flagged, even with a wildly spread modal length); the counts parser incl. pre-mode NA handling; relative mode; controls; old-config warnings; that the HTML title, long-read label and length axis come from the config (no `16S` left, and a config with a different `chopper_max_len` leaves no `2 kb` behind); that the HTML table has no Reasons column while reasons stay in the drill-down data and the TSV; that `qc_report.html` parses, contains every sample, has no `http://` / `https://` references and is still written without matplotlib; and that no HTML report — internal or per-client — contains `/g/data`, `/scratch`, `/home` or `vz35`.
 
 ---
 

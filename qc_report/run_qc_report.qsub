@@ -20,12 +20,12 @@
 # (demux_qc/ + read_counts_summary.txt) -- no FASTQ, Minibar or Chopper --
 # and takes seconds:
 #
-#   qsub -v output_dir=<run output dir>,samplesheet=<sheet.csv> run_qc_report.qsub
+#   qsub -v output_dir=<run output dir>,samplesheet=<sheet.csv> qc_report/run_qc_report.qsub
 #
 # Or chain it after a pipeline job run with run_qc_report=0:
 #
 #   jid=$(qsub run_script.qsub)
-#   qsub -W depend=afterok:$jid -v output_dir=<run output dir>,samplesheet=<sheet.csv> run_qc_report.qsub
+#   qsub -W depend=afterok:$jid -v output_dir=<run output dir>,samplesheet=<sheet.csv> qc_report/run_qc_report.qsub
 #
 # output_dir: run_script.qsub builds it from the date its job *starts*, so
 # pass the real dir with -v output_dir=... rather than relying on today's
@@ -47,7 +47,7 @@
 #
 # Test a dev copy without editing this script:
 #
-#   qsub -v output_dir=<run>,tools_dir=<dev checkout> run_qc_report.qsub
+#   qsub -v output_dir=<run>,tools_dir=<dev checkout> qc_report/run_qc_report.qsub
 #-----------------------------------------------------------------------------
 
 set -euo pipefail
@@ -64,8 +64,8 @@ output_dir=${output_dir:-/g/data/vz35/ONT_ITS_workflow/minibar_output/ONT_ITS_TB
 
 #--------DONT-CHANGE----------------------------------------------------------
 tools_dir=${tools_dir:-/g/data/vz35/ONT_ITS_workflow/tools/brf_ont_ITS_workflow/}
-qc_script=${tools_dir}/qc_report.py
-qc_config=${qc_config:-${tools_dir}/qc_config.yaml}
+qc_script=${tools_dir}/qc_report/qc_report.py
+qc_config=${qc_config:-${tools_dir}/qc_report/qc_config.yaml}
 qc_python=${qc_python:-/g/data/vz35/ONT_16s_workflow/tools/qc_env/bin/python3}
 
 if [[ ! -d "$output_dir" ]]; then

@@ -33,6 +33,10 @@
 #               normalisation) is skipped. Orientation is left as sequenced,
 #               which is correct for whole-genome reads.
 #   QC report off by default: qc_config.yaml windows are tuned for ITS.
+#   Chopper and Cutadapt off by default (run_chopper=0, run_cutadapt=0):
+#               reads are delivered as demultiplexed, with no length/Q
+#               filter; min_length/max_length then only set the demux QC
+#               window. Set run_chopper=1 to filter to the client's window.
 # Everything below this block is the standard ITS wrapper.
 #
 # Slim wrapper around the Python core pipeline.
@@ -130,6 +134,18 @@ output_dir=/g/data/vz35/ONT_ITS_workflow/minibar_output/ONT_LongPlex_samepair_${
 #   pre  - filter raw fastq.gz first, then demultiplex          (legacy)
 filter_stage=post
 
+# Off switches for the read-altering steps (1 = run, 0 = skip).
+# LongPlex default: both off.
+#   run_chopper=0  : no length/Q filter (steps 1 and 4); reads are delivered
+#                    as demultiplexed from fastq_pass. filter_stage is then
+#                    ignored (post layout); min_length/max_length below only
+#                    set the demux QC window. 1 = filter to that window.
+#   run_cutadapt=0 : no cutadapt (step 5). With trim_mode=minibar cutadapt
+#                    never runs anyway and minibar -T still trims the read
+#                    ends. run_cutadapt=1 needs trim_mode=cutadapt.
+run_chopper=0
+run_cutadapt=0
+
 # 1 = write the per-sample QC report (qc_report/) after the pipeline.
 # Non-fatal: a QC failure is reported but does not fail the job.
 run_qc_report=0   # qc_config.yaml windows are ITS-tuned
@@ -148,6 +164,7 @@ run_qc_report=0   # qc_config.yaml windows are ITS-tuned
 # the windows differ.
 min_quality=15
 # LongPlex: set to match the earlier run of this pool if comparing numbers.
+# Only applied when run_chopper=1; with Chopper off they set the demux QC window.
 min_length=4000
 max_length=1000000
 
@@ -190,8 +207,8 @@ raw_input_dir="${_fq_dirs[0]}"
 tools_dir=/g/data/vz35/ONT_ITS_workflow/tools/brf_ont_ITS_workflow/
 generate_primer_script=${tools_dir}/generate_primer_setup.py # attention to location
 core_script=${tools_dir}/filter_chopper_demux_minibar.py # attention to location
-qc_script=${tools_dir}/qc_report.py
-qc_config=${tools_dir}/qc_config.yaml
+qc_script=${tools_dir}/qc_report/qc_report.py
+qc_config=${tools_dir}/qc_report/qc_config.yaml
 # QC venv (PyYAML, matplotlib) is shared with the 16S workflow, like the tools.
 qc_python=/g/data/vz35/ONT_16s_workflow/tools/qc_env/bin/python3
 samepair_dir=/g/data/vz35/ONT_ITS_workflow/tools/longplex_samepair
@@ -217,6 +234,28 @@ case "$filter_stage" in
     *) echo "ERROR: filter_stage must be 'pre' or 'post', got '${filter_stage}'" >&2
        exit 1 ;;
 esac
+for _sw in run_chopper run_cutadapt run_qc_report; do
+    case "${!_sw}" in
+        0|1) ;;
+        *) echo "ERROR: ${_sw} must be 0 or 1, got '${!_sw}'" >&2
+           exit 1 ;;
+    esac
+done
+case "$trim_mode" in
+    cutadapt|minibar) ;;
+    *) echo "ERROR: trim_mode must be 'cutadapt' or 'minibar', got '${trim_mode}'" >&2
+       exit 1 ;;
+esac
+# --trim-mode minibar always skips cutadapt, so run_cutadapt=1 would do nothing.
+if [[ "$run_cutadapt" == "1" && "$trim_mode" == "minibar" ]]; then
+    echo "ERROR: run_cutadapt=1 needs trim_mode=cutadapt (trim_mode=minibar never runs cutadapt)" >&2
+    exit 1
+fi
+# The off switches need a core script with --no-chopper/--no-cutadapt.
+if [[ "$run_chopper" == "0" || "$run_cutadapt" == "0" ]]         && ! grep -q -- "--no-chopper" "$core_script"; then
+    echo "ERROR: ${core_script} has no --no-chopper/--no-cutadapt options; update it first." >&2
+    exit 1
+fi
 
 mkdir -p "$output_dir"
 
@@ -234,6 +273,8 @@ else
 fi
 mkdir -p "$minibar_work_dir"
 core_extra_args+=(--minibar-work-dir "$minibar_work_dir")
+if [[ "$run_chopper"  == "0" ]]; then core_extra_args+=(--no-chopper);  fi
+if [[ "$run_cutadapt" == "0" ]]; then core_extra_args+=(--no-cutadapt); fi
 
 #=============================================================================
 # PRE-STEP 0: expand sample sheet + barcode references to 3 rows per sample
@@ -281,6 +322,8 @@ echo "========================================"
 #       (Chopper runs before or after demux depending on $filter_stage)
 #=============================================================================
 echo " Filter stage: ${filter_stage}"
+if [[ "$run_chopper"  == "0" ]]; then echo " Chopper:  OFF (run_chopper=0)";  fi
+if [[ "$run_cutadapt" == "0" ]]; then echo " Cutadapt: OFF (run_cutadapt=0)"; fi
 echo " Minibar work dir: ${minibar_work_dir}"
 echo "========================================"
 
@@ -307,12 +350,12 @@ python3 "$core_script" \
 #=============================================================================
 # Takes seconds. Deliverables are already in place by now, so a QC failure
 # is reported but does not fail the job; re-run it by hand or with
-# run_qc_report.qsub. Uses the qc_env venv (PyYAML, matplotlib) via its own
+# qc_report/run_qc_report.qsub. Uses the qc_env venv (PyYAML, matplotlib) via its own
 # python, so the core pipeline's environment is untouched.
 if [[ "$run_qc_report" == "1" ]]; then
     if [[ ! -x "$qc_python" ]]; then
         echo "WARNING: QC venv python not found at ${qc_python}; skipping QC report." >&2
-        echo "         Re-run with: qsub -v output_dir=${output_dir},samplesheet=${samplesheet} run_qc_report.qsub" >&2
+        echo "         Re-run with: qsub -v output_dir=${output_dir},samplesheet=${samplesheet} ${tools_dir}/qc_report/run_qc_report.qsub" >&2
     elif "$qc_python" "$qc_script" \
         --output-dir  "$output_dir" \
         --samplesheet "$samplesheet" \
@@ -320,7 +363,7 @@ if [[ "$run_qc_report" == "1" ]]; then
         echo " QC report: ${output_dir}/qc_report/qc_report.html"
     else
         echo "WARNING: qc_report.py failed; pipeline outputs are unaffected." >&2
-        echo "         Re-run with: qsub -v output_dir=${output_dir},samplesheet=${samplesheet} run_qc_report.qsub" >&2
+        echo "         Re-run with: qsub -v output_dir=${output_dir},samplesheet=${samplesheet} ${tools_dir}/qc_report/run_qc_report.qsub" >&2
     fi
 fi
 

@@ -7,6 +7,18 @@ Date: 2026-12-02
   every sample empty.
 * Add: --trim-mode {cutadapt,minibar}, default cutadapt (ITS unchanged). minibar
   trims with minibar -T and skips cutadapt; used by LongPlex runs.
+* Add: off switches for Chopper and Cutadapt. run_script.qsub run_chopper=0 /
+  run_cutadapt=0 pass --no-chopper / --no-cutadapt to the core script
+  (defaults 1: behaviour unchanged). --no-chopper skips steps 1 and 4 and
+  forces the post layout; --no-cutadapt skips step 5 and delivers untrimmed
+  reads as <SampleID>.fastq.gz. read_counts_summary.txt records both in its
+  header; qc_report.py then reports long_frac / primer_found as NA with the
+  reason.
+* Change: QC report files moved into qc_report/ (qc_report.py,
+  qc_report_template.html, qc_config.yaml, run_qc_report.qsub,
+  tests/test_qc_report.py). run_script.qsub and the LongPlex qsub now point
+  at ${tools_dir}/qc_report/; qc_report.py imports the core modules from the
+  directory above it.
 
 v1.02
 Date: 2026-10-15

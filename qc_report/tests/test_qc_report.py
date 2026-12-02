@@ -14,7 +14,7 @@ metric never sets a flag, and the HTML title / labels come from the config.
 Needs PyYAML (the config is YAML). matplotlib is optional; without it the
 plot checks are skipped.
 
-Run:  python tests/test_qc_report.py
+Run:  python qc_report/tests/test_qc_report.py
 """
 import contextlib
 import getpass
@@ -29,7 +29,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+QC_DIR = Path(__file__).resolve().parent.parent   # qc_report/
+ROOT = QC_DIR.parent                               # repo root (core modules)
 
 # Must never appear in an HTML report: facility paths, project, username
 # (the username only when long enough not to match by accident).
@@ -37,7 +38,7 @@ INTERNAL = ("/g/data", "/scratch", "/home", "vz35",
             *([getpass.getuser()] if len(getpass.getuser()) >= 4 else []))
 
 sys.path.insert(0, str(ROOT))
-spec = importlib.util.spec_from_file_location("qc_report", ROOT / "qc_report.py")
+spec = importlib.util.spec_from_file_location("qc_report", QC_DIR / "qc_report.py")
 qc = importlib.util.module_from_spec(spec)
 sys.modules["qc_report"] = qc
 spec.loader.exec_module(qc)
@@ -181,7 +182,7 @@ def table(path: Path, key: int = 1) -> dict:
 def run_report(out: Path, sheet: Path, *extra, config=None) -> int:
     with contextlib.redirect_stdout(io.StringIO()):
         return qc.main(["--output-dir", str(out), "--samplesheet", str(sheet),
-                        "--config", str(config or ROOT / "qc_config.yaml"),
+                        "--config", str(config or QC_DIR / "qc_config.yaml"),
                         *extra])
 
 
@@ -200,7 +201,7 @@ def says_2kb(text: str) -> bool:
 
 def variant_config(tmp: Path, name: str, **subs) -> Path:
     """Copy of the repo config with exact-text substitutions applied."""
-    text = (ROOT / "qc_config.yaml").read_text()
+    text = (QC_DIR / "qc_config.yaml").read_text()
     for old, new in subs.values():
         assert text.count(old) == 1, old
         text = text.replace(old, new)
@@ -223,7 +224,7 @@ def main() -> int:
     write_sheet(sheet)
 
     # ---- 0. ITS config -----------------------------------------------------
-    cfg = qc.load_config(ROOT / "qc_config.yaml")
+    cfg = qc.load_config(QC_DIR / "qc_config.yaml")
     check(cfg["config_version"] == "1.1-its" and cfg["assay"] == "ITS"
           and cfg["title"] == "ITS QC report"
           and cfg["filter"] == {"minknow_min_len": MIN_LEN, "minknow_min_q": 15,
@@ -472,7 +473,7 @@ def main() -> int:
 
     # ---- 2c. old config entries: pct_q20, thresholds on an info_only metric -
     old_cfg = tmp / "old_config.yaml"
-    old_cfg.write_text((ROOT / "qc_config.yaml").read_text().replace(
+    old_cfg.write_text((QC_DIR / "qc_config.yaml").read_text().replace(
         "metrics:\n", "metrics:\n  pct_q20: {direction: higher_better, "
         "check: 0.60, fail: 0.40}\n", 1).replace(
         "modal_dev_bp:    {direction: lower_better,  info_only: true}",

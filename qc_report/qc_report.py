@@ -76,8 +76,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-# Local imports: sibling modules in the same tools/ dir.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Local imports: the core pipeline modules sit in the repo root, one level
+# above this qc_report/ dir.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import filter_chopper_demux_minibar as core  # noqa: E402
 from demux_qc import BIN_WIDTH, CATCH_ALL, median_q_bin  # noqa: E402
 
@@ -344,6 +345,10 @@ class Counts:
     path: Path
     filter_stage: str | None       # from the ' Filter stage:' header line
     rows: dict[str, CountsRow]
+    # ' Chopper:' / ' Cutadapt:' header lines; absent in older runs, where
+    # both steps always ran.
+    chopper_off: bool = False
+    cutadapt_off: bool = False
 
 
 # Columns the report depends on, as they appear in the header line.
@@ -403,9 +408,16 @@ def parse_read_counts(path: Path) -> Counts:
     lines = path.read_text().splitlines()
 
     stage = None
+    chopper_off = cutadapt_off = False
     for ln in lines:
-        if ln.strip().startswith("Filter stage:"):
-            stage = ln.split(":", 1)[1].strip() or None
+        s = ln.strip()
+        if s.startswith("Filter stage:") and stage is None:
+            stage = s.split(":", 1)[1].strip() or None
+        elif s.startswith("Chopper:"):
+            chopper_off = s.split(":", 1)[1].strip().startswith("off")
+        elif s.startswith("Cutadapt:"):
+            cutadapt_off = s.split(":", 1)[1].strip().startswith("off")
+        elif s.startswith("Sample") and "Reads" in s:
             break
 
     hdr_idx = next((i for i, ln in enumerate(lines)
@@ -462,7 +474,7 @@ def parse_read_counts(path: Path) -> Counts:
         )
     if not rows:
         sys.exit(f"ERROR: {path}: no per-sample rows found under the header")
-    return Counts(path, stage, rows)
+    return Counts(path, stage, rows, chopper_off, cutadapt_off)
 
 
 # =============================================================================
@@ -649,6 +661,12 @@ def evaluate(sheet: list[SheetSample], counts: Counts,
     rl = cfg["run_level"]
     controls = set(cfg["controls"]["types"])
     stage = resolve_filter_stage(counts, profiles, warnings)
+    if counts.chopper_off:
+        warnings.append("Chopper was off for this run (--no-chopper): delivered "
+                        "reads are unfiltered and long_frac is NA")
+    if counts.cutadapt_off:
+        warnings.append("cutadapt was off for this run (--no-cutadapt): reads "
+                        "are untrimmed and primer_found is NA")
 
     results: list[SampleResult] = []
     for s in sheet:
@@ -674,9 +692,13 @@ def evaluate(sheet: list[SheetSample], counts: Counts,
             for m in STATS_METRICS:
                 na[m] = f"NA (n<{min_n})"
         else:
-            if row is not None and row.pct_pass1_kept is not None:
+            if counts.cutadapt_off:
+                na["primer_found"] = "NA (no cutadapt)"
+            elif row is not None and row.pct_pass1_kept is not None:
                 values["primer_found"] = row.pct_pass1_kept / 100.0
-            if stage == "pre":
+            if counts.chopper_off:
+                na["long_frac"] = "NA (no Chopper)"
+            elif stage == "pre":
                 na["long_frac"] = "NA (pre mode)"
             elif row is not None and row.pct_retained is not None:
                 values["long_frac"] = 1.0 - row.pct_retained / 100.0

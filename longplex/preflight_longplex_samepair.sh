@@ -15,7 +15,7 @@ bad()  { echo "  FAIL  $*"; fail=1; }
 warn() { echo "  WARN  $*"; }
 
 # pull the plain VAR=value settings out of the qsub (no command substitution)
-eval "$(grep -E '^(run_name|samplesheet_orig|barcode_base|output_dir|filter_stage|run_qc_report|min_quality|min_length|max_length|primer_mismatch|barcode_mismatch|minibar_method|tools_dir|samepair_dir)=' "$Q" | sed 's/\${date_stamp}/PREFLIGHT/; s/#.*$//')"
+eval "$(grep -E '^(run_name|samplesheet_orig|barcode_base|output_dir|filter_stage|run_qc_report|min_quality|min_length|max_length|primer_mismatch|barcode_mismatch|minibar_method|trim_mode|run_chopper|run_cutadapt|tools_dir|samepair_dir)=' "$Q" | sed 's/\${date_stamp}/PREFLIGHT/; s/#.*$//')"
 tools_dir=${tools_dir%/}
 MINIBAR=/g/data/vz35/ONT_16s_workflow/tools/minibar/minibar.py
 
@@ -23,7 +23,10 @@ echo "== 1. Settings"
 echo "  run_name=$run_name"
 echo "  samplesheet_orig=$samplesheet_orig"
 echo "  filter_stage=$filter_stage  min_length=$min_length  max_length=$max_length"
-echo "  minibar: -e $barcode_mismatch -E $primer_mismatch -M $minibar_method"
+echo "  minibar: -e $barcode_mismatch -E $primer_mismatch -M $minibar_method   trim_mode=$trim_mode"
+echo "  run_chopper=$run_chopper  run_cutadapt=$run_cutadapt"
+[[ $run_chopper == 0 ]] && echo "  (Chopper off: min_length/max_length only set the demux QC window)"
+[[ $run_cutadapt == 1 && $trim_mode == minibar ]]     && bad "run_cutadapt=1 needs trim_mode=cutadapt (the qsub will refuse it)"
 [[ $minibar_method == 1 ]] && ok "minibar_method=1" || bad "minibar_method must be 1 for this layout"
 [[ $primer_mismatch == 9 ]] || warn "primer_mismatch=$primer_mismatch (tested value is 9)"
 grep -q '^#PBS -l storage=gdata/vz35' "$Q" && ok "storage=gdata/vz35" || bad "missing -l storage=gdata/vz35"
@@ -45,6 +48,9 @@ for f in "$tools_dir/generate_primer_setup.py" "$tools_dir/filter_chopper_demux_
 done
 python3 "$tools_dir/filter_chopper_demux_minibar.py" -h 2>/dev/null | grep -q -- --minibar-method \
     && ok "core script has --minibar-method" || bad "core script lacks --minibar-method (patch not applied?)"
+if [[ $run_chopper == 0 || $run_cutadapt == 0 ]]; then
+    python3 "$tools_dir/filter_chopper_demux_minibar.py" -h 2>/dev/null | grep -q -- --no-chopper         && ok "core script has --no-chopper/--no-cutadapt"         || bad "core script lacks --no-chopper/--no-cutadapt (update tools_dir)"
+fi
 [[ -e $output_dir ]] && warn "output dir pattern exists: $output_dir"
 [[ $fail == 0 ]] || { echo; echo "Fix the FAIL lines first."; exit 1; }
 
