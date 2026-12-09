@@ -1,0 +1,149 @@
+LongPlex on the ITS workflow: change log
+========================================
+Separate from changelog.txt, which covers the ITS workflow itself. This log
+records how seqWell LongPlex libraries (ONT, LSK114 ligation after LongPlex
+tagmentation + PCR) are demultiplexed with the ITS scripts, what was found,
+and what changed. Pool: ONT_DNA18_1211_YX, PBM68829, 7 samples, set 1.
+
+lp-0.5
+Date: 2026-12-02
+* Change: Chopper and cutadapt are off by default for LongPlex
+  (run_longplex_samepair.qsub: run_chopper=0, run_cutadapt=0, passed to the
+  core script as --no-chopper / --no-cutadapt). Reads are delivered as
+  demultiplexed, trimmed by minibar -T, with no length/Q filter;
+  min_length/max_length only set the demux QC window unless run_chopper=1.
+  read_counts_summary.txt: post_chopper/pct_retained blank, delivered =
+  raw_demuxed.
+* Add: the qsub refuses run_cutadapt=1 with trim_mode=minibar (cutadapt would
+  never run), checks 0/1 switches and trim_mode, and stops early if the core
+  script lacks --no-chopper. preflight_longplex_samepair.sh reads and checks
+  run_chopper / run_cutadapt / trim_mode too.
+
+lp-0.4
+Date: 2026-12-01
+* Change: LongPlex runs trim with minibar -T and skip cutadapt
+  (run_longplex_samepair.qsub: trim_mode=minibar). The ITS two-pass cutadapt
+  step normalises orientation and drops reads without the forward primer;
+  neither applies to whole-genome reads, whose orientation means nothing and
+  where Pass 1 already kept 99.7-100%.
+* Add (core): --trim-mode {cutadapt,minibar}, default cutadapt (ITS unchanged).
+  minibar adds -T to every minibar call; step 5 then only gzips
+  sample_<id>.fastq to <id>.fastq.gz (catch-all bins left as they are), so
+  step 6 and read_counts_summary.txt see the same layout. post_cutadapt
+  columns are blank in this mode. cutadapt need not be installed.
+* Validation (labelled simulation, post mode, -M 1):
+      mode       delivered  ME still within 80 bp of 5' / 3' end
+      minibar    4,839      0.12% / 0.17%
+      cutadapt   4,838      0.10% / 0.23%
+  Assignment and pair-type split identical. Minibar -T cuts everything up to
+  the end of the primer match at each end (ONT leader + index + tail).
+* Not covered by either mode: adapters inside reads (ligation concatemers,
+  PCR chimeras). Both only look at read ends.
+
+lp-0.3
+Date: 2026-12-01
+* Result: first full run with the same-end layout (ONT_LongPlex_samepair_20261130,
+  filter_stage=post, Chopper Q15 >= 4 kb, minibar -e 1 -E 9 -l 200 -M 1).
+    raw input                       5,919,005
+    minibar assigned (raw_demuxed)  3,751,724  63.38%
+    removed by Chopper                263,843   4.46%
+    removed by cutadapt Pass 1          3,616   0.06%
+    delivered                       3,484,265  58.87%
+      i5/i7  1,702,090   i5/i5  1,011,773   i7/i7  770,402
+    sample_unk (unfiltered)         2,166,574  36.60%
+    sample_Multiple_Matches               707   0.01%
+  Delivered reads are 1.92x the strict-pair run of 2026-09-04 (1,814,787).
+  Percentages are not comparable between the two runs: that run was pre mode
+  (denominator 4,230,607 filtered reads), this one post mode (5,919,005 raw).
+  i5/i7 share is 47.4-49.3% in every sample. YX-6H (C03) has i5/i5 = i7/i7,
+  as in the lp-0.2 test. Cutadapt kept 99.7-100% in every file. YX-3A
+  (E02) _i5/_i7 Chopper retention 88% vs 92-94% elsewhere.
+  Against the client's one-end-permissive analysis (4,139,553 of 4,307,471
+  >= 4 kb reads), the remaining gap is ~15% of >= 4 kb reads: the one-end-only
+  class, which minibar cannot assign.
+
+lp-0.2
+Date: 2026-11-30
+* Add: longplex/make_longplex_samepair_inputs.py. Expands a LongPlex sample
+  sheet and LongPlex_setN_96_barcode.txt to three demux rows per sample, all
+  on the sample's own well:
+      <Sample_ID>      i5 ... RC(i7)   barcode <Barcode>
+      <Sample_ID>_i5   i5 ... RC(i5)   barcode <Barcode>_i5
+      <Sample_ID>_i7   i7 ... RC(i7)   barcode <Barcode>_i7
+  Sequences are written 5'->3' as on the adapter; minibar and cutadapt_2pass.py
+  reverse-complement the Rv side themselves. Hybrids (ends from different
+  wells) match no row and stay in sample_unk.
+* Add: longplex/run_longplex_samepair.qsub (copy of run_script.qsub at
+  d4d17ad plus: Pre-step 0 expansion, own sample_sheet/LongPlex_samepair_<date>/
+  folder, --minibar-method 1, run_qc_report=0 because qc_config.yaml is
+  ITS-tuned, post-step summary).
+* Add: longplex/summarise_samepair.py. One line per sample with the three pair
+  types (samepair_summary.txt next to read_counts_summary.txt).
+* Add: longplex/preflight_longplex_samepair.sh. Reads the qsub's settings,
+  checks paths and tools, runs the pre-steps, and runs minibar on 5,000 reads.
+* Change (core): filter_chopper_demux_minibar.py gains --minibar-method
+  {1,2,3}, default 2, so ITS runs are unchanged. Minibar refuses -M 2 when the
+  same index is in both the forward and reverse lists ("Not valid for Method 2:
+  Using same index in forward and reverse lists"), which the three-row layout
+  needs; LongPlex runs pass 1. Only valid for unique-dual sets: never use
+  -M 1 with the combinatorial IDT ITS set.
+* Fix (core): minibar catches its own SystemExit and exits 0 after refusing a
+  barcode file, so a refused run used to "succeed" with every sample empty.
+  _minibar_one() now treats "Not valid for Method" in the chunk log as exit 3.
+  Applies to ITS runs too.
+* Validation: labelled simulation (6,000 reads, 7 wells, p(i5)=0.54, 10%
+  hybrids, 5% errors) through generate_primer_setup.py, the patched core
+  script, minibar and cutadapt_2pass.py, with a pass-through Chopper:
+      same-well reads assigned to the right sample and pair type  89.4%
+      same-well reads assigned to the wrong sample                0.1%
+      hybrids sent to unk: 100% at -E 9 (99.2% at -E 5)  -> keep -E 9
+      cutadapt kept / 3' trimmed: 99.98% / 99.96%
+      -M 2 with the same file: now stops with an error
+      ITS-style one-row file, default -M 2: unchanged, 40.5% assigned
+  Labelled reads: samepair_known_answer_test.fastq.gz (truth in read headers).
+
+lp-0.1
+Date: 2026-11-27
+* Finding: same-end fragments (i5 ... RC(i5), i7 ... RC(i7)) make up about
+  half of the library. Tagmentation sets each fragment end independently, so
+  pair shares follow 2pq / p^2 / q^2; ONT ligation sequences all three types
+  (Illumina loses same-end fragments to PCR suppression and clustering).
+  Strict i5+i7 pairing therefore cannot exceed 2pq <= 50% of reads with both
+  ends readable. This explains the 42.9% of the 2026-09-04 run.
+* Add: longplex/longplex_end_pairs.py. Types each read end from the constant
+  tail (i5 vs i7 Nextera block, 8 edits apart; margin >= 3), then calls the
+  well from the 10 bp index before the tail (<= 1 edit, margin >= 1).
+* Test (file _9, 200,000 reads >= 1 kb, p(i5) = 0.537):
+      pair     observed  expected (independent ends)
+      i5/i7    48.82%    49.73%
+      i5/i5    29.33%    28.84%
+      i7/i7    21.85%    21.44%
+  9 PCR cycles did not suppress same-end fragments.
+      strict i5/i7 same well        35.7% of reads
+      same well, any pair type      73.1%
+      + one end only, well called   89.2%
+      different wells (hybrids)      1.9% (2.53% of reads called at both ends)
+  Unused wells received ~45 single-end calls in total (noise floor).
+  E02 (YX-3A) has 30% one-end-only reads vs 16-20% for the other wells.
+
+lp-0.0
+Date: 2026-09-04
+* First LongPlex run on the ITS workflow with one row per sample (strict
+  i5+i7): 42.90% of 4,230,607 filtered reads assigned, 57.02% sample_unk.
+  Client's independent minibar M3 analysis agreed (41.72%).
+* Bug found: the primer setup file had FwPrimer/RvPrimer overwritten with the
+  index, so cutadapt anchored on a 10 bp sequence at -e 0.2 and truncated
+  reads at random positions (99.13% "kept"). Per-sample FASTQs from that run
+  are unusable; minibar's assignment (-M 2 reads only the index columns) was
+  sound. Correct references: LongPlex_setN_96_barcode.txt (index + tail) and
+  LongPlex_setN_96_barcode_minibar.txt (tail only in *Primer).
+
+Open
+* One-end-only reads (~15% of >= 4 kb reads) are not assigned. Needs a
+  single-end stage on sample_unk; expected hidden-hybrid misassignment ~0.4%
+  of reads (from the lp-0.1 hybrid rate).
+* YX-3A / E02: check which end type is called on its one-end reads before
+  assigning them (index detection vs leakage).
+* Compare runs like for like: rerun with filter_stage=pre and the 2026-09-04
+  Chopper settings if a same-denominator percentage is needed.
+* Delivery: merge <S>, <S>_i5, <S>_i7 per sample (cat of .fastq.gz is valid).
